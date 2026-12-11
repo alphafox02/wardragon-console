@@ -132,6 +132,14 @@ exec /usr/bin/python3 -m wardragon_console "$@"
 WRAPPER
 chmod 0755 "${BIN_PATH}"
 
+# The unit is replaced below, so move a hand-edited bind address to a drop-in.
+bind_host=$(sed -n 's/^Environment=WARDRAGON_CONSOLE_HOST=//p' "${SERVICE_PATH}" 2>/dev/null | tail -n1 || true)
+if [[ "${bind_host}" =~ ^[0-9a-fA-F.:]+$ && "${bind_host}" != "127.0.0.1" ]]; then
+  install -d -o root -g root -m 0755 "${SERVICE_PATH}.d"
+  printf '[Service]\nEnvironment=WARDRAGON_CONSOLE_HOST=%s\n' "${bind_host}" > "${SERVICE_PATH}.d/10-bind-host.conf"
+  echo "Kept console bind address ${bind_host}"
+fi
+
 unit_tmp=$(mktemp)
 sed \
   -e "s|^User=dragon$|User=${TARGET_USER}|" \
