@@ -161,20 +161,21 @@ Each run apt-installs anything new, rsyncs source to `/opt/wardragon-console/src
 
 ### Upgrading from the Version tab
 
-**Check for updates** compares the kit's WarDragon Console, droneid-go and DragonSync checkouts with GitHub. When one is behind, an **Upgrade** button appears next to it. This is meant for stock kits: the `dragon` user, with the repos where the WarDragon image ships them under `/home/dragon/WarDragon`.
+**Check for updates** compares the kit's WarDragon Console, droneid-go, DragonSync and DragonSDR checkouts with GitHub. When one is behind, an **Upgrade** button appears next to it. This is meant for stock kits: the `dragon` user, with the repos where the WarDragon image ships them under `/home/dragon/WarDragon`.
 
 | Repo | What the upgrade does |
 |------|-----------------------|
 | WarDragon Console | `git pull`, then `packaging/install.sh`. The console restarts and the page reconnects. |
 | droneid-go | `git pull`, then the repo's `install.sh`, which installs the matching prebuilt binary and restarts `zmq-decoder`. |
 | DragonSync | `git pull`, keeping your `config.ini` and `gps.ini` settings, then restarts `dragonsync` (and `wardragon-monitor` / `drone-logger` if they are running). |
+| DragonSDR | `git pull`, leaving `dragonscope.cfg` and its license key untouched, then restarts `dji-receiver` and `dragonscope` if they are running. Kits on the older `antsdr_dji_droneid` repo upgrade manually. |
 
 DragonSync settings are carried over key by key: anything you changed from the shipped defaults is kept, new options from upstream are added, and a timestamped backup (`config.ini.bak.<time>`) is left next to the file. If a setting you changed was also changed upstream, your value is kept and the Version tab lists it. If `requirements.txt` changed, the upgrade tells you to run `pip install -r requirements.txt` rather than installing packages itself.
 
 The upgrade does nothing and asks you to upgrade manually when the kit is not a stock install, for example:
 
 - the repo has local commits, is on a branch other than `main`, or points at a fork
-- tracked files have local edits (other than DragonSync's `config.ini` / `gps.ini`)
+- tracked files have local edits (other than DragonSync's `config.ini` / `gps.ini` and DragonSDR's `dragonscope.cfg`)
 - the installed `wardragon-console.service` or `zmq-decoder.service` has been edited. Put local console settings in a drop-in (`sudo systemctl edit wardragon-console`) so they survive upgrades.
 
 Progress and the full log are shown on the Version tab and kept in `/var/lib/wardragon-upgrade/`. There is no automatic rollback; if an install step fails, the log shows the previous commit, and re-running the manual steps above recovers.

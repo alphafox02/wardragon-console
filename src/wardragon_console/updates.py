@@ -51,6 +51,14 @@ def check_for_updates(settings: Settings, store: SnapshotStore | None = None) ->
         ),
         "checked_at": time.time(),
     }
+    # Kits on the older antsdr_dji_droneid repo are left out.
+    dragonsdr_dir = settings.dragonscope_dir
+    if dragonsdr_dir.name == "dragonsdr_dji_droneid" and dragonsdr_dir.is_dir():
+        payload["dragonsdr"] = _check_repo(
+            repo=settings.dragonsdr_upstream_repo,
+            local_version=None,
+            local_git_dir=dragonsdr_dir,
+        )
     if store is not None:
         store.update("updates", payload)
     return payload

@@ -421,11 +421,13 @@ const UPDATE_REPOS = [
   ["console", "WarDragon Console"],
   ["droneid", "droneid-go"],
   ["dragonsync", "DragonSync"],
+  ["dragonsdr", "DragonSDR"],
 ];
 const UPGRADE_CONFIRM = {
   console: "Upgrade WarDragon Console?\n\nThe console restarts during the upgrade; this page reconnects on its own.",
   droneid: "Upgrade droneid-go?\n\nDetection pauses for a few seconds while zmq-decoder restarts.",
   dragonsync: "Upgrade DragonSync?\n\nYour config.ini and gps.ini settings are carried over and a backup copy is kept. DragonSync restarts afterwards.",
+  dragonsdr: "Upgrade DragonSDR?\n\nYour DragonScope license and settings are left as they are. DJI detection pauses for a few seconds while the services restart.",
 };
 const UPGRADE_TERMINAL = new Set(["completed", "completed_with_warnings", "failed", "refused", "up_to_date", "interrupted"]);
 
@@ -476,7 +478,7 @@ function renderUpdates(updates) {
   const checked = new Date(updates.checked_at * 1000).toLocaleString();
   let notice = "";
   if (offeredUpgrade) {
-    notice = `<div class="notice warn">Upgrade is for stock WarDragon installs. It pulls the latest code from GitHub and reinstalls; DragonSync settings are carried over. Kits with local code changes or customized services are left untouched and should be upgraded manually.</div>`;
+    notice = `<div class="notice warn">Upgrade is for stock WarDragon installs. It pulls the latest code from GitHub and reinstalls; your DragonSync and DragonScope settings are kept. Kits with local code changes or customized services are left untouched and should be upgraded manually.</div>`;
   } else if (needsHelper) {
     notice = `<div class="notice">To upgrade from this page, run <code>sudo packaging/install.sh</code> once from the wardragon-console folder.</div>`;
   }

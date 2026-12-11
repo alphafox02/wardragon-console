@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # In-place upgrade of a stock WarDragon repo.
 #
-#   wardragon-upgrade start <console|droneid|dragonsync>
+#   wardragon-upgrade start <console|droneid|dragonsync|dragonsdr>
 #
 # Runs in a transient systemd unit; status and log are written to
 # /var/lib/wardragon-upgrade/. Installs that differ from the stock layout
@@ -21,6 +21,7 @@ repo_dir() {
     console)    echo "$REPO_ROOT/wardragon-console" ;;
     droneid)    echo "$REPO_ROOT/droneid-go" ;;
     dragonsync) echo "$REPO_ROOT/DragonSync" ;;
+    dragonsdr)  echo "$REPO_ROOT/dragonsdr_dji_droneid" ;;
     *) return 1 ;;
   esac
 }
@@ -30,6 +31,7 @@ repo_slug() {
     console)    echo "alphafox02/wardragon-console" ;;
     droneid)    echo "alphafox02/droneid-go" ;;
     dragonsync) echo "alphafox02/DragonSync" ;;
+    dragonsdr)  echo "alphafox02/dragonsdr_dji_droneid" ;;
     *) return 1 ;;
   esac
 }
@@ -211,6 +213,14 @@ cmd_run() {
       unit_is_stock /etc/systemd/system/zmq-decoder.service zmq-decoder.service \
         || refuse "zmq-decoder.service is customized or in legacy mode; upgrade manually"
       ;;
+    dragonsdr)
+      local svc
+      for svc in dji-receiver dragonscope; do
+        systemctl is-active --quiet "$svc.service" || continue
+        [[ "$(systemctl show -p ExecStart --value "$svc.service")" == *"$REPO/"* ]] \
+          || refuse "$svc does not run from $REPO; upgrade manually"
+      done
+      ;;
   esac
 
   BEFORE=$(g rev-parse HEAD)
@@ -236,6 +246,12 @@ cmd_run() {
   while IFS= read -r line; do
     [[ -z "$line" ]] && continue
     path="${line:3}"
+    if [[ "$TARGET" == "dragonsdr" && "$path" == "dragonscope.cfg" ]]; then
+      # Holds the license key, so it is never moved or rewritten.
+      g diff --quiet HEAD origin/main -- dragonscope.cfg \
+        || refuse "dragonscope.cfg also changed upstream; upgrade manually"
+      continue
+    fi
     if [[ " ${allowed[*]:-} " == *" $path "* ]]; then
       [[ -f "$REPO/$path" && ! -L "$REPO/$path" ]] || refuse "$path is missing or not a regular file; upgrade manually"
       configs+=("$path")
@@ -277,6 +293,7 @@ cmd_run() {
     console)    upgrade_console ;;
     droneid)    upgrade_droneid ;;
     dragonsync) upgrade_dragonsync "${configs[@]:-}" ;;
+    dragonsdr)  upgrade_dragonsdr ;;
   esac
 
   if grep -q '^warn' "$NOTES"; then
@@ -355,11 +372,27 @@ PY
   done
 }
 
+upgrade_dragonsdr() {
+  if grep -qE '\.service$' <<<"$changed"; then
+    warn "service files changed; to use them: cd $REPO && sudo cp dji-receiver.service dragonscope.service /etc/systemd/system/ && sudo systemctl daemon-reload, then restart both"
+  fi
+  local unit
+  for unit in dji-receiver dragonscope; do
+    if systemctl is-active --quiet "$unit.service"; then
+      step restart "restarting $unit"
+      systemctl restart "$unit.service" || true
+      sleep 5
+      systemctl is-active --quiet "$unit.service" \
+        || warn "$unit did not come back up; check: journalctl -u $unit -n 50"
+    fi
+  done
+}
+
 main() {
   case "${1:-}" in
-    start) [[ $# -eq 2 ]] || { echo "usage: $0 start <console|droneid|dragonsync>" >&2; exit 2; }; cmd_start "$2" ;;
+    start) [[ $# -eq 2 ]] || { echo "usage: $0 start <console|droneid|dragonsync|dragonsdr>" >&2; exit 2; }; cmd_start "$2" ;;
     run)   [[ $# -eq 2 ]] || exit 2; cmd_run "$2" ;;
-    *)     echo "usage: $0 start <console|droneid|dragonsync>" >&2; exit 2 ;;
+    *)     echo "usage: $0 start <console|droneid|dragonsync|dragonsdr>" >&2; exit 2 ;;
   esac
 }
 

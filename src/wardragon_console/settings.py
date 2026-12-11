@@ -53,6 +53,7 @@ class Settings:
     console_upstream_repo: str = "alphafox02/wardragon-console"
     dragonsync_upstream_repo: str = "alphafox02/DragonSync"
     droneid_upstream_repo: str = "alphafox02/droneid-go"
+    dragonsdr_upstream_repo: str = "alphafox02/dragonsdr_dji_droneid"
     dragonscope_license_check_enabled: bool = True
     upgrade_enabled: bool = True
     map_enabled: bool = True
@@ -99,6 +100,7 @@ class Settings:
             console_upstream_repo=os.environ.get("WARDRAGON_CONSOLE_UPSTREAM_REPO", "alphafox02/wardragon-console"),
             dragonsync_upstream_repo=os.environ.get("WARDRAGON_DRAGONSYNC_UPSTREAM_REPO", "alphafox02/DragonSync"),
             droneid_upstream_repo=os.environ.get("WARDRAGON_DRONEID_UPSTREAM_REPO", "alphafox02/droneid-go"),
+            dragonsdr_upstream_repo=os.environ.get("WARDRAGON_DRAGONSDR_UPSTREAM_REPO", "alphafox02/dragonsdr_dji_droneid"),
             dragonscope_license_check_enabled=_env_bool("WARDRAGON_DRAGONSCOPE_LICENSE_CHECK", True),
             upgrade_enabled=_env_bool("WARDRAGON_CONSOLE_UPGRADE", True),
             map_enabled=_env_bool("WARDRAGON_CONSOLE_MAP", True),

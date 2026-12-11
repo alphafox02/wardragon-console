@@ -11,7 +11,7 @@ from typing import Any
 
 from .settings import Settings
 
-TARGETS = ("console", "droneid", "dragonsync")
+TARGETS = ("console", "droneid", "dragonsync", "dragonsdr")
 HELPER = Path("/usr/local/bin/wardragon-upgrade")
 STATE_DIR = Path("/var/lib/wardragon-upgrade")
 UNIT = "wardragon-upgrade.service"
