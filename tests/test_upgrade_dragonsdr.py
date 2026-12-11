@@ -22,7 +22,7 @@ RUNUSER = """#!/bin/bash
 while [[ "$1" != "--" ]]; do shift; done
 shift
 case " $* " in
-  *" fetch "*)
+  *" fetch "*|*" clone "*)
     export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://$SANDBOX/upstream.insteadOf"
     export GIT_CONFIG_VALUE_0="https://github.com/alphafox02/dragonsdr_dji_droneid.git" ;;
 esac
@@ -33,13 +33,26 @@ SYSTEMCTL = """#!/bin/bash
 svc="${@: -1}"
 case "$1" in
   is-active) grep -qx "$svc" "$SANDBOX/active" ;;
-  show) echo "argv[]=/usr/bin/python3 $(cat "$SANDBOX/runs_from")/x.py" ;;
+  show)
+    case "$3" in
+      ExecStart) echo "argv[]=/usr/bin/python3 $(cat "$SANDBOX/runs_from")/x.py" ;;
+      MainPID) if [[ -e "$SANDBOX/crashing" ]]; then echo $RANDOM; else echo 42; fi ;;
+    esac ;;
   restart) echo "$2" >> "$SANDBOX/restarted" ;;
 esac
 """
 
 
-class DragonSdrUpgradeTests(unittest.TestCase):
+INSTALL = """#!/bin/bash
+args=()
+while (($#)); do
+  case "$1" in -o|-g) shift 2 ;; *) args+=("$1"); shift ;; esac
+done
+exec /usr/bin/install "${args[@]}"
+"""
+
+
+class SandboxTestCase(unittest.TestCase):
     def setUp(self):
         if not shutil.which("git"):
             self.skipTest("git not available")
@@ -51,7 +64,7 @@ class DragonSdrUpgradeTests(unittest.TestCase):
         (self.box / "state").mkdir()
         (self.box / "WarDragon").mkdir()
         (self.box / "bin").mkdir()
-        for name, body in {"runuser": RUNUSER, "systemctl": SYSTEMCTL, "install": "#!/bin/sh\n", "sleep": "#!/bin/sh\n"}.items():
+        for name, body in {"runuser": RUNUSER, "systemctl": SYSTEMCTL, "install": INSTALL, "ss": "#!/bin/sh\n", "sleep": "#!/bin/sh\n"}.items():
             path = self.box / "bin" / name
             path.write_text(body)
             path.chmod(0o755)
@@ -73,6 +86,7 @@ class DragonSdrUpgradeTests(unittest.TestCase):
             "OWNER_HOME=/home/dragon\n": f"OWNER_HOME={self.box}\n",
             "REPO_ROOT=/home/dragon/WarDragon\n": f"REPO_ROOT={self.box}/WarDragon\n",
             "STATE_DIR=/var/lib/wardragon-upgrade\n": f"STATE_DIR={self.box}/state\n",
+            "UNIT_DIR=/etc/systemd/system\n": f"UNIT_DIR={self.box}/units\n",
             "[[ $EUID -eq 0 ]]": "[[ 1 -eq 1 ]]",
         }.items():
             self.assertIn(old, script)
@@ -105,6 +119,8 @@ class DragonSdrUpgradeTests(unittest.TestCase):
         path = self.box / "restarted"
         return path.read_text().split() if path.exists() else []
 
+
+class DragonSdrUpgradeTests(SandboxTestCase):
     def _assert_left_alone(self):
         self.assertEqual(self._head(self.repo), self.before)
         self.assertEqual(self.cfg.read_text(), LICENSED_CFG)
@@ -136,12 +152,6 @@ class DragonSdrUpgradeTests(unittest.TestCase):
         self.assertEqual(self._upgrade()["state"], "refused")
         self._assert_left_alone()
 
-    def test_refuses_kits_running_the_older_repo(self):
-        self._push({"dji_receiver.py": "v2\n"})
-        (self.box / "runs_from").write_text(f"{self.box}/WarDragon/antsdr_dji_droneid")
-        self.assertEqual(self._upgrade()["state"], "refused")
-        self._assert_left_alone()
-
     def test_stopped_services_stay_stopped(self):
         self._push({"dji_receiver.py": "v2\n"})
         (self.box / "active").write_text("dji-receiver.service\n")
@@ -153,6 +163,111 @@ class DragonSdrUpgradeTests(unittest.TestCase):
         result = self._upgrade()
         self.assertEqual(result["state"], "completed_with_warnings")
         self.assertIn("service files changed", result["warnings"][0])
+
+
+class MoveFromAntsdrTests(SandboxTestCase):
+    """A kit still running from antsdr_dji_droneid."""
+
+    def setUp(self):
+        super().setUp()
+        shutil.rmtree(self.repo)
+        self._push({"dji-receiver.service": "new\n", "dragonscope.service": "new\n"})
+        self.old = self.box / "WarDragon" / "antsdr_dji_droneid"
+        self._git(self.box, "clone", "-q", str(self.upstream), str(self.old))
+        receiver = 'add_argument("--mode", choices=["legacy", "new"],\n    default="new", help="x")\n'
+        (self.old / "dji_receiver.py").write_text(receiver)
+        self._git(self.old, "commit", "-qam", "old receiver")
+        self._git(self.old, "update-ref", "refs/remotes/origin/main", "HEAD")
+        self._git(self.old, "remote", "set-url", "origin", "https://github.com/alphafox02/antsdr_dji_droneid.git")
+        self.old_cfg = self.old / "dragonscope.cfg"
+        self.old_cfg.write_text(LICENSED_CFG)
+        self.old_cfg.chmod(0o600)
+        (self.box / "runs_from").write_text(str(self.old))
+        self.units = self.box / "units"
+        self.units.mkdir()
+        for name, script in {"dji-receiver": "dji_receiver.py", "dragonscope": "dragonscope.py"}.items():
+            (self.units / f"{name}.service").write_text(f"ExecStart=/usr/bin/python3 {self.old}/{script}\n")
+        self.console = self.units / "wardragon-console.service"
+        self.console.write_text(f"User=dragon\nEnvironment=WARDRAGON_DRAGONSCOPE_DIR={self.old}\n")
+        self.units_before = self._units()
+
+    def _units(self):
+        return {p.name: p.read_text() for p in self.units.iterdir()}
+
+    def _assert_left_alone(self):
+        self.assertEqual(self._units(), self.units_before)
+        self.assertEqual(self.old_cfg.read_text(), LICENSED_CFG)
+
+    def _assert_refused(self):
+        self.assertEqual(self._upgrade()["state"], "refused")
+        self._assert_left_alone()
+        self.assertFalse(self.repo.exists())
+        self.assertEqual(self._restarted(), [])
+
+    def test_moves_over_with_the_license(self):
+        result = self._upgrade()
+        self.assertEqual(result["state"], "completed", result)
+        self.assertEqual(self.cfg.read_text(), LICENSED_CFG)
+        self.assertEqual(self.cfg.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.old_cfg.read_text(), LICENSED_CFG)
+        self.assertEqual((self.units / "dji-receiver.service").read_text(), "new\n")
+        self.assertEqual((self.units / "dragonscope.service").read_text(), "new\n")
+        self.assertIn(f"WARDRAGON_DRAGONSCOPE_DIR={self.repo}\n", self.console.read_text())
+        self.assertEqual(self._restarted(), ["dji-receiver.service", "dragonscope.service", "wardragon-console.service"])
+
+    def test_goes_back_when_the_new_version_does_not_stay_up(self):
+        (self.box / "crashing").touch()
+        result = self._upgrade()
+        self.assertEqual(result["state"], "failed")
+        self.assertIn("put back", result["message"])
+        self._assert_left_alone()
+        self.assertEqual(self._restarted()[-2:], ["dji-receiver.service", "dragonscope.service"])
+
+    def test_config_already_in_the_new_folder_is_kept_aside(self):
+        self._git(self.box, "clone", "-q", str(self.upstream), str(self.repo))
+        self._git(self.repo, "remote", "set-url", "origin", "https://github.com/alphafox02/dragonsdr_dji_droneid.git")
+        self.cfg.write_text("other\n")
+        self.assertEqual(self._upgrade()["state"], "completed")
+        self.assertEqual(self.cfg.read_text(), LICENSED_CFG)
+        (aside,) = self.repo.glob("dragonscope.cfg.bak.*")
+        self.assertEqual(aside.read_text(), "other\n")
+
+    def test_stopped_dragonscope_stays_stopped(self):
+        (self.box / "active").write_text("dji-receiver.service\n")
+        self.assertEqual(self._upgrade()["state"], "completed")
+        self.assertEqual((self.units / "dragonscope.service").read_text(), "new\n")
+        self.assertNotIn("dragonscope.service", self._restarted())
+
+    def test_refuses_receiver_that_may_need_legacy_firmware(self):
+        (self.old / "dji_receiver.py").write_text('add_argument("--mode", default="dual")\n')
+        self._git(self.old, "commit", "-qam", "older")
+        self._git(self.old, "update-ref", "refs/remotes/origin/main", "HEAD")
+        self._assert_refused()
+
+    def test_refuses_live_legacy_link(self):
+        (self.box / "bin" / "ss").write_text("#!/bin/sh\necho 172.31.100.1:5 172.31.100.2:41030\n")
+        self._assert_refused()
+
+    def test_refuses_edited_code(self):
+        (self.old / "dji_receiver.py").write_text("mine\n")
+        self._assert_refused()
+
+    def test_refuses_local_commits(self):
+        self._git(self.old, "commit", "-q", "--allow-empty", "-m", "mine")
+        self._assert_refused()
+
+    def test_refuses_customized_service(self):
+        unit = self.units / "dji-receiver.service"
+        for text in (f"ExecStart=/usr/bin/python3 {self.old}/dji_receiver.py --mode legacy\n",
+                     f"Environment=ANTSDR_IP=1.2.3.4\nExecStart=/usr/bin/python3 {self.old}/dji_receiver.py\n"):
+            with self.subTest(text=text):
+                unit.write_text(text)
+                self.units_before = self._units()
+                self._assert_refused()
+
+    def test_refuses_when_receiver_is_not_running(self):
+        (self.box / "active").write_text("")
+        self._assert_refused()
 
 
 class DragonSdrUpdateCheckTests(unittest.TestCase):
@@ -170,8 +285,13 @@ class DragonSdrUpdateCheckTests(unittest.TestCase):
         self.assertEqual(info["repo"], "alphafox02/dragonsdr_dji_droneid")
         self.assertTrue(info["update_available"])
 
-    def test_left_out_for_older_repo_or_no_repo(self):
-        self.assertNotIn("dragonsdr", self._check("antsdr_dji_droneid"))
+    def test_older_repo_is_offered_the_move(self):
+        info = self._check("antsdr_dji_droneid")["dragonsdr"]
+        self.assertEqual(info["replaces"], "antsdr_dji_droneid")
+        self.assertTrue(info["update_available"])
+        self.assertIsNone(info["compare_url"])
+
+    def test_left_out_without_a_repo(self):
         self.assertNotIn("dragonsdr", self._check("dragonsdr_dji_droneid", create=False))
 
 

@@ -61,7 +61,7 @@ What it does:
 - Installs `wardragon-console.service` (templated to the chosen user and DragonSync / DragonScope paths). Runs as that user, not root.
 - Installs the tether-alias helper at `/usr/local/bin/wardragon-tether-alias` for the stable-URL feature (see below).
 - Installs the upgrade helper at `/usr/local/bin/wardragon-upgrade` (see [Updating](#updating)).
-- Installs `/etc/sudoers.d/wardragon-console` with narrow rules: the service account may run `systemctl restart dragonsync.service`, `wardragon-tether-alias add|del`, and `wardragon-upgrade start <console|droneid|dragonsync>`, and nothing else.
+- Installs `/etc/sudoers.d/wardragon-console` with narrow rules: the service account may run `systemctl restart dragonsync.service`, `wardragon-tether-alias add|del`, and `wardragon-upgrade start <console|droneid|dragonsync|dragonsdr>`, and nothing else.
 - Publishes `wardragon.local` on the LAN via Avahi (`packaging/avahi/wardragon-console.service`) and a small CNAME publisher unit (`wardragon-avahi-alias.service`) that adds the alias over the Avahi D-Bus API — no `/etc/hostname` change.
 - Pins `wardragon.local` to `127.0.0.1` in `/etc/hosts` on the kit only, so the kit's own browser always reaches loopback. Remote clients ignore this entry.
 - Sets `deny-interfaces=` in `/etc/avahi/avahi-daemon.conf` to the kit's current docker bridges and veth pairs, so Avahi only announces on real interfaces. Re-run `install.sh` if you create new docker networks later.
@@ -168,7 +168,7 @@ Each run apt-installs anything new, rsyncs source to `/opt/wardragon-console/src
 | WarDragon Console | `git pull`, then `packaging/install.sh`. The console restarts and the page reconnects. |
 | droneid-go | `git pull`, then the repo's `install.sh`, which installs the matching prebuilt binary and restarts `zmq-decoder`. |
 | DragonSync | `git pull`, keeping your `config.ini` and `gps.ini` settings, then restarts `dragonsync` (and `wardragon-monitor` / `drone-logger` if they are running). |
-| DragonSDR | `git pull`, leaving `dragonscope.cfg` and its license key untouched, then restarts `dji-receiver` and `dragonscope` if they are running. Kits on the older `antsdr_dji_droneid` repo upgrade manually. |
+| DragonSDR | `git pull`, leaving `dragonscope.cfg` and its license key untouched, then restarts `dji-receiver` and `dragonscope` if they are running. Kits on the older `antsdr_dji_droneid` repo are moved over (see below). |
 
 DragonSync settings are carried over key by key: anything you changed from the shipped defaults is kept, new options from upstream are added, and a timestamped backup (`config.ini.bak.<time>`) is left next to the file. If a setting you changed was also changed upstream, your value is kept and the Version tab lists it. If `requirements.txt` changed, the upgrade tells you to run `pip install -r requirements.txt` rather than installing packages itself.
 
@@ -178,7 +178,13 @@ The upgrade does nothing and asks you to upgrade manually when the kit is not a 
 - tracked files have local edits (other than DragonSync's `config.ini` / `gps.ini` and DragonSDR's `dragonscope.cfg`)
 - the installed `wardragon-console.service` or `zmq-decoder.service` has been edited. Put local console settings in a drop-in (`sudo systemctl edit wardragon-console`) so they survive upgrades.
 
-Progress and the full log are shown on the Version tab and kept in `/var/lib/wardragon-upgrade/`. There is no automatic rollback; if an install step fails, the log shows the previous commit, and re-running the manual steps above recovers.
+Progress and the full log are shown on the Version tab and kept in `/var/lib/wardragon-upgrade/`. Apart from the DragonSDR move below there is no automatic rollback; if an install step fails, the log shows the previous commit, and re-running the manual steps above recovers.
+
+#### Moving from antsdr_dji_droneid
+
+On a kit that still runs `antsdr_dji_droneid`, the DragonSDR **Upgrade** button downloads `dragonsdr_dji_droneid` next to it, copies `dragonscope.cfg` across, and switches `dji-receiver` and `dragonscope` to the new folder. If either does not stay up, the old services are put back. The old folder is left in place, and the old service files are kept in `/var/lib/wardragon-upgrade/antsdr-units/`. The SDR firmware is not touched.
+
+It does nothing on kits with edited code or services, or on a receiver from before March 2026, which may still be on legacy radio firmware. Those need to be moved by hand.
 
 The button appears after `install.sh` from a version that includes it has been run once. Set `WARDRAGON_CONSOLE_UPGRADE=0` to turn it off.
 

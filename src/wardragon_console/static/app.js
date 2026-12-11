@@ -429,6 +429,7 @@ const UPGRADE_CONFIRM = {
   dragonsync: "Upgrade DragonSync?\n\nYour config.ini and gps.ini settings are carried over and a backup copy is kept. DragonSync restarts afterwards.",
   dragonsdr: "Upgrade DragonSDR?\n\nYour DragonScope license and settings are left as they are. DJI detection pauses for a few seconds while the services restart.",
 };
+const MOVE_DRAGONSDR_CONFIRM = "Move this kit to the new DragonSDR software?\n\nIt downloads dragonsdr_dji_droneid, copies your DragonScope license and settings over, and switches the services to it. The radio itself is not changed. If the new version does not start, the kit goes back to the old one. DJI detection pauses for a few seconds and the console restarts.";
 const UPGRADE_TERMINAL = new Set(["completed", "completed_with_warnings", "failed", "refused", "up_to_date", "interrupted"]);
 
 function renderUpdates(updates) {
@@ -455,6 +456,7 @@ function renderUpdates(updates) {
         : info.latest_release_tag;
     }
     if (info.error) rows["Status"] = `error: ${info.error}`;
+    else if (info.replaces) rows["Status"] = `this kit uses the older ${escapeHtml(info.replaces)}; Upgrade moves it to the new one`;
     else if (info.update_available) {
       const link = info.compare_url || (info.latest_release_url || (info.repo ? `https://github.com/${info.repo}/releases` : ""));
       rows["Status"] = link
@@ -492,7 +494,9 @@ document.getElementById("update-info").addEventListener("click", (event) => {
 
 async function startUpgrade(target) {
   if (state.upgrade && !state.upgrade.done) return;
-  if (!UPGRADE_CONFIRM[target] || !window.confirm(UPGRADE_CONFIRM[target])) return;
+  const moving = target === "dragonsdr" && state.snapshot?.updates?.dragonsdr?.replaces;
+  const question = moving ? MOVE_DRAGONSDR_CONFIRM : UPGRADE_CONFIRM[target];
+  if (!question || !window.confirm(question)) return;
   state.upgrade = { target, requestedAt: null, done: false };
   renderUpgradeProgress({ state: "starting", message: "Starting upgrade…" }, "");
   try {

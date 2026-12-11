@@ -15,6 +15,8 @@ OWNER=dragon
 OWNER_HOME=/home/dragon
 REPO_ROOT=/home/dragon/WarDragon
 CONSOLE_SRC=/opt/wardragon-console/src
+OLD_SDR=$REPO_ROOT/antsdr_dji_droneid
+UNIT_DIR=/etc/systemd/system
 
 repo_dir() {
   case "$1" in
@@ -47,6 +49,10 @@ STARTED=""
 STEP=""
 WORK=""
 PENDING_RESTORE=()
+MOVE=""
+SDR_UNITS=()
+SDR_ACTIVE=()
+SAVED_UNITS=""
 
 write_status() {
   # write_status <state> <step> [message]
@@ -97,8 +103,22 @@ cleanup() {
     fi
   done
   PENDING_RESTORE=()
+  [[ -n "$SAVED_UNITS" ]] && put_units_back
   [[ -n "$WORK" ]] && as_owner rm -rf "$WORK"
   WORK=""
+}
+
+put_units_back() {
+  local svc
+  for svc in "${SDR_UNITS[@]}"; do
+    install -o root -g root -m 0644 "$SAVED_UNITS/$svc.service" "$UNIT_DIR/$svc.service"
+  done
+  systemctl daemon-reload
+  for svc in "${SDR_ACTIVE[@]}"; do
+    systemctl restart "$svc.service"
+  done
+  SAVED_UNITS=""
+  log "put the previous services back"
 }
 
 finish() {
@@ -153,6 +173,34 @@ normalize_unit() {
   sed -E 's#/home/dragon/WarDragon/(antsdr|dragonsdr)_dji_droneid#@DRAGONSCOPE@#g'
 }
 
+runs_from() {
+  [[ "$(systemctl show -p ExecStart --value "$1.service")" == *"$2/"* ]]
+}
+
+# True if the service keeps the same process for a few seconds.
+stays_running() {
+  local pid
+  pid=$(systemctl show -p MainPID --value "$1.service")
+  sleep 8
+  systemctl is-active --quiet "$1.service" \
+    && [[ "$pid" != "0" && "$(systemctl show -p MainPID --value "$1.service")" == "$pid" ]]
+}
+
+require_stock_checkout() {
+  local slug="$1" branch origin
+  [[ -d "$REPO/.git" && ! -L "$REPO" && ! -L "$REPO/.git" ]] \
+    || refuse "$REPO is not a stock git checkout; upgrade manually"
+  [[ "$(stat -c %U "$REPO/.git")" == "$OWNER" ]] || refuse "$REPO is not owned by $OWNER; upgrade manually"
+  branch=$(g symbolic-ref --short -q HEAD || true)
+  [[ "$branch" == "main" ]] || refuse "$REPO is on '${branch:-detached HEAD}', not main; upgrade manually"
+  origin=$(g remote get-url origin || true)
+  case "$origin" in
+    "https://github.com/$slug" | "https://github.com/$slug.git" | \
+    "git@github.com:$slug" | "git@github.com:$slug.git") ;;
+    *) refuse "origin is '$origin', expected github.com/$slug; upgrade manually" ;;
+  esac
+}
+
 cmd_start() {
   local target="$1"
   repo_dir "$target" >/dev/null || { echo "unknown target: $target" >&2; exit 2; }
@@ -190,19 +238,12 @@ cmd_run() {
 
   step preflight "checking $REPO"
   id "$OWNER" >/dev/null 2>&1 || refuse "user '$OWNER' does not exist; upgrade manually"
-  [[ -d "$REPO/.git" && ! -L "$REPO" && ! -L "$REPO/.git" ]] \
-    || refuse "$REPO is not a stock git checkout; upgrade manually"
-  [[ "$(stat -c %U "$REPO/.git")" == "$OWNER" ]] || refuse "$REPO is not owned by $OWNER; upgrade manually"
-
-  local branch origin
-  branch=$(g symbolic-ref --short -q HEAD || true)
-  [[ "$branch" == "main" ]] || refuse "$REPO is on '${branch:-detached HEAD}', not main; upgrade manually"
-  origin=$(g remote get-url origin || true)
-  case "$origin" in
-    "https://github.com/$slug" | "https://github.com/$slug.git" | \
-    "git@github.com:$slug" | "git@github.com:$slug.git") ;;
-    *) refuse "origin is '$origin', expected github.com/$slug; upgrade manually" ;;
-  esac
+  if [[ "$TARGET" == "dragonsdr" ]] && runs_from dji-receiver "$OLD_SDR"; then
+    MOVE=1
+    check_old_sdr
+    [[ -e "$REPO" ]] || clone_dragonsdr
+  fi
+  require_stock_checkout "$slug"
 
   case "$TARGET" in
     console)
@@ -216,8 +257,9 @@ cmd_run() {
     dragonsdr)
       local svc
       for svc in dji-receiver dragonscope; do
+        [[ -z "$MOVE" ]] || break
         systemctl is-active --quiet "$svc.service" || continue
-        [[ "$(systemctl show -p ExecStart --value "$svc.service")" == *"$REPO/"* ]] \
+        runs_from "$svc" "$REPO" \
           || refuse "$svc does not run from $REPO; upgrade manually"
       done
       ;;
@@ -235,7 +277,7 @@ cmd_run() {
   # droneid is a stock checkout synced to origin/main below, so "local commits
   # ahead" (which also results from an upstream history change) must not block it.
   [[ "$ahead" == "0" || "$TARGET" == "droneid" ]] || refuse "$ahead local commit(s) not on GitHub; upgrade manually"
-  if [[ "$behind" == "0" ]]; then
+  if [[ "$behind" == "0" && -z "$MOVE" ]]; then
     AFTER="$BEFORE"
     finish up_to_date "already at the latest version"
   fi
@@ -293,12 +335,15 @@ cmd_run() {
     console)    upgrade_console ;;
     droneid)    upgrade_droneid ;;
     dragonsync) upgrade_dragonsync "${configs[@]:-}" ;;
-    dragonsdr)  upgrade_dragonsdr ;;
+    dragonsdr)
+      if [[ -n "$MOVE" ]]; then move_dragonsdr; else upgrade_dragonsdr; fi
+      ;;
   esac
 
   if grep -q '^warn' "$NOTES"; then
     finish completed_with_warnings "upgraded to ${AFTER:0:7} with warnings"
   fi
+  [[ -z "$MOVE" ]] || finish completed "moved to the new DragonSDR software (${AFTER:0:7})"
   finish completed "upgraded to ${AFTER:0:7}"
 }
 
@@ -386,6 +431,94 @@ upgrade_dragonsdr() {
         || warn "$unit did not come back up; check: journalctl -u $unit -n 50"
     fi
   done
+}
+
+# Checks for a kit still running from antsdr_dji_droneid. Nothing is changed here.
+check_old_sdr() {
+  local REPO="$OLD_SDR" line svc script unit
+  require_stock_checkout alphafox02/antsdr_dji_droneid
+  [[ "$(g rev-list --count origin/main..HEAD)" == "0" ]] \
+    || refuse "$REPO has local commits; upgrade manually"
+  while IFS= read -r line; do
+    [[ "${line:3}" == "dragonscope.cfg" ]] || refuse "local changes to '${line:3}' in $REPO; upgrade manually"
+  done < <(g status --porcelain --untracked-files=no --ignore-submodules=all)
+  if [[ -e "$REPO/dragonscope.cfg" ]]; then
+    as_owner test -r "$REPO/dragonscope.cfg" || refuse "cannot read $REPO/dragonscope.cfg; upgrade manually"
+  fi
+
+  # Receivers older than this also spoke to the legacy radio firmware, which
+  # the current one does not do by default.
+  tr -d '\n' <"$REPO/dji_receiver.py" | grep -qE '"--mode"[^)]*default="new"' \
+    || refuse "this kit may be on legacy radio firmware; upgrade manually"
+  [[ -z "$(ss -Htn state established '( dport = :41030 )')" ]] \
+    || refuse "this kit is on legacy radio firmware; upgrade manually"
+
+  for svc in dji-receiver dragonscope; do
+    unit="$UNIT_DIR/$svc.service"
+    [[ "$svc" == "dragonscope" && ! -e "$unit" ]] && continue
+    script="$REPO/${svc//-/_}.py"
+    [[ -f "$unit" && ! -L "$unit" ]] \
+      && [[ "$(grep '^ExecStart=' "$unit")" == "ExecStart=/usr/bin/python3 $script" ]] \
+      && ! grep -q '^Environment' "$unit" \
+      && [[ -z "$(systemctl show -p DropInPaths --value "$svc.service")" ]] \
+      || refuse "$svc.service has been customized; upgrade manually"
+    SDR_UNITS+=("$svc")
+    if systemctl is-active --quiet "$svc.service"; then SDR_ACTIVE+=("$svc"); fi
+  done
+  systemctl is-active --quiet dji-receiver.service || refuse "dji-receiver is not running; fix that first"
+}
+
+clone_dragonsdr() {
+  step download "downloading dragonsdr_dji_droneid"
+  WORK=$(as_owner mktemp -d "$REPO_ROOT/.dragonsdr.XXXXXX")
+  timeout 300 runuser -u "$OWNER" -- env HOME="$OWNER_HOME" GIT_TERMINAL_PROMPT=0 \
+    git clone --quiet --branch main "https://github.com/$(repo_slug dragonsdr).git" "$WORK/repo" \
+    || fail "could not download from GitHub (is the kit online?)"
+  as_owner mv -T "$WORK/repo" "$REPO"
+  as_owner rmdir "$WORK"
+  WORK=""
+}
+
+move_dragonsdr() {
+  local svc text cfg="$OLD_SDR/dragonscope.cfg" saved="$STATE_DIR/antsdr-units"
+  if [[ -f "$cfg" ]]; then
+    step settings "copying your DragonScope settings"
+    if ! g diff --quiet HEAD -- dragonscope.cfg && ! as_owner cmp -s "$cfg" "$REPO/dragonscope.cfg"; then
+      as_owner mv "$REPO/dragonscope.cfg" "$REPO/dragonscope.cfg.bak.$ts"
+      note "kept the dragonscope.cfg that was already in $REPO as dragonscope.cfg.bak.$ts"
+    fi
+    as_owner cp -p --remove-destination "$cfg" "$REPO/dragonscope.cfg"
+    as_owner cmp -s "$cfg" "$REPO/dragonscope.cfg" || fail "could not copy dragonscope.cfg; nothing changed"
+    note "copied your DragonScope license and settings"
+  fi
+
+  step switch "switching the services over"
+  install -d -o root -g root -m 0755 "$saved"
+  for svc in "${SDR_UNITS[@]}"; do
+    cp "$UNIT_DIR/$svc.service" "$saved/$svc.service"
+  done
+  SAVED_UNITS="$saved"
+  for svc in "${SDR_UNITS[@]}"; do
+    text=$(g show "$AFTER:$svc.service")
+    install -o root -g root -m 0644 /dev/stdin "$UNIT_DIR/$svc.service" <<<"$text"
+  done
+  systemctl daemon-reload
+  for svc in "${SDR_ACTIVE[@]}"; do
+    systemctl restart "$svc.service" || true
+    stays_running "$svc" || fail "$svc did not start from the new folder, so the kit was put back on the old one"
+  done
+  SAVED_UNITS=""
+  note "this kit now runs from $REPO; $OLD_SDR was left in place"
+
+  local console="$UNIT_DIR/wardragon-console.service"
+  if grep -qxF "Environment=WARDRAGON_DRAGONSCOPE_DIR=$OLD_SDR" "$console" 2>/dev/null; then
+    step console "pointing the console at the new folder"
+    sed -i "s|^Environment=WARDRAGON_DRAGONSCOPE_DIR=$OLD_SDR\$|Environment=WARDRAGON_DRAGONSCOPE_DIR=$REPO|" "$console"
+    systemctl daemon-reload
+    systemctl restart wardragon-console.service || warn "the console did not restart; run: sudo systemctl restart wardragon-console"
+  else
+    warn "check that the DragonScope tab shows $REPO; if not, re-run packaging/install.sh from the console folder"
+  fi
 }
 
 main() {
