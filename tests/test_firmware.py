@@ -187,7 +187,7 @@ class HelperTests(unittest.TestCase):
         events = [
             {"event": "log", "msg": "passes the file checks"},
             {"event": "check", "ok": True, "device": {"name": "Sonoff", "port": "/dev/ttyUSB0"},
-             "platform": {"name": "CC2652P1F_1M"}, "image_sha256": "ab", "bundle": {"name": "Sniffle LR", "version": "1"}},
+             "platform": {"name": "CC2652P1F_1M"}, "image_sha256": "ab", "bundle": {"name": "BLE firmware", "version": "1"}},
         ]
         with patch.object(helper, "droneid_events", return_value=events) as de:
             code, reply = self.run_cmd(helper.cmd_check, "/dev/ttyUSB0", stdin=PACKAGE)
@@ -224,7 +224,7 @@ class HelperTests(unittest.TestCase):
 
     def test_run_follows_droneid_and_writes_status(self):
         info = {"port": "/dev/ttyUSB0", "device": {"name": "Sonoff"}, "platform": {"name": "CC2652P1F_1M"},
-                "package": {"name": "Sniffle LR", "version": "1"}}
+                "package": {"name": "BLE firmware", "version": "1"}}
         (self.state / "staged.wdpkg").write_bytes(PACKAGE)
         (self.state / "staged.json").write_text(json.dumps(info))
         fake = self.state / "droneid"
@@ -242,7 +242,7 @@ class HelperTests(unittest.TestCase):
             self.assertEqual(helper.cmd_run("/dev/ttyUSB0"), 0)
         status = json.loads((self.state / "status.json").read_text())
         self.assertEqual(status["state"], "completed_with_warnings")
-        self.assertEqual(status["package"]["name"], "Sniffle LR")
+        self.assertEqual(status["package"]["name"], "BLE firmware")
         self.assertEqual(status["build"], "CC2652P1F_1M")
         self.assertEqual(len(status["warnings"]), 1)
         self.assertIsNotNone(status["finished_at"])
