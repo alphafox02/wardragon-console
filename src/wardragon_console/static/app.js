@@ -1161,7 +1161,8 @@ function renderFirmware() {
   const choose = updatable.length > 1 && !fw.check && !firmwareBusy();
   list.innerHTML = fw.devices.map((d) => {
     const chip = d.expected_chip ? ` · ${escapeHtml(d.expected_chip)} chip` : "";
-    const users = (d.in_use_by || []).map((u) => u.unit || u.name);
+    // Child processes can inherit the port, so list each service once.
+    const users = [...new Set((d.in_use_by || []).map((u) => u.unit || u.name))];
     const detail = d.can_flash
       ? `BLE receiver · ${escapeHtml(d.port)}${chip}${users.length ? ` · in use by ${escapeHtml(users.join(", "))}` : ""}`
       : `${escapeHtml(d.port)} · firmware installation is not supported for this dongle`;
