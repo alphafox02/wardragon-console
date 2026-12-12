@@ -209,6 +209,10 @@ cmd_start() {
     echo "another upgrade is already running" >&2
     exit 3
   fi
+  if systemctl is-active --quiet wardragon-firmware.service; then
+    echo "a firmware installation is in progress; upgrade after it completes" >&2
+    exit 3
+  fi
   if ! systemd-run --unit="$UNIT" --collect --quiet \
       --description="WarDragon in-place upgrade ($target)" \
       --property=RuntimeMaxSec=1800 \

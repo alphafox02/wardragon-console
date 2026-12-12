@@ -1,0 +1,376 @@
+#!/usr/bin/env python3
+"""Root helper for installing BLE dongle firmware from the WarDragon console.
+
+    wardragon-firmware detect          list the kit's BLE dongles (JSON)
+    wardragon-firmware check [PORT]    read a firmware package (.wdpkg) on
+                                       stdin, keep a copy, check it suits the
+                                       dongle (JSON)
+    wardragon-firmware start PORT      install the checked package on PORT in
+                                       the background
+    wardragon-firmware run PORT        (internal: the background job)
+
+All the checks that keep a dongle from being damaged (right image for the
+board and chip, bootloader left enabled, whole-flash verify, radio check)
+are done by droneid-go's 'firmware' command; this helper only gives the
+console a narrow, root-run way to call it and to follow the job.
+
+Status and log for the console: /var/lib/wardragon-firmware/status.json and
+install.log.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+DRONEID = Path("/home/dragon/WarDragon/droneid-go/droneid")
+# droneid-go releases before this one don't know the 'firmware' command and
+# would start a second decoder if asked for it.
+MIN_DRONEID = (0, 3, 9)
+STATE_DIR = Path("/var/lib/wardragon-firmware")
+UNIT = "wardragon-firmware"
+UPGRADE_UNIT = "wardragon-upgrade"
+SELF = "/usr/local/bin/wardragon-firmware"
+MAX_PACKAGE_BYTES = 16 * 1024 * 1024
+PORT_RE = re.compile(r"^/dev/[A-Za-z0-9_.-]+$")
+CHECK_TIMEOUT = 90  # a TI board's chip is read through OpenOCD
+FLASH_TIMEOUT = 600
+
+
+def staged() -> Path:
+    return STATE_DIR / "staged.wdpkg"
+
+
+def staged_info() -> Path:
+    return STATE_DIR / "staged.json"
+
+
+def status_path() -> Path:
+    return STATE_DIR / "status.json"
+
+
+def log_path() -> Path:
+    return STATE_DIR / "install.log"
+
+
+def emit(payload: dict) -> None:
+    sys.stdout.write(json.dumps(payload) + "\n")
+    sys.stdout.flush()
+
+
+def write_json(path: Path, payload: dict) -> None:
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp.")
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
+
+
+def droneid_version() -> tuple[int, ...] | None:
+    try:
+        out = subprocess.run([str(DRONEID), "-version"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    m = re.search(r"v?(\d+)\.(\d+)\.(\d+)", out)
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
+def require_droneid() -> str | None:
+    """Returns why droneid-go can't be used, or None."""
+    if not DRONEID.is_file():
+        return f"droneid-go is not installed at {DRONEID}."
+    v = droneid_version()
+    if v is None:
+        return "Could not determine the installed droneid-go version."
+    if v < MIN_DRONEID:
+        need = ".".join(map(str, MIN_DRONEID))
+        return f"droneid-go {'.'.join(map(str, v))} does not support firmware installation. Upgrade droneid-go to {need} or later first."
+    return None
+
+
+def unit_active(unit: str) -> bool:
+    try:
+        return subprocess.run(["systemctl", "is-active", "--quiet", f"{unit}.service"], timeout=5).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def droneid_events(args: list[str], timeout: float) -> list[dict]:
+    """Runs a droneid firmware command in JSON mode and returns its events."""
+    try:
+        # Options must precede the file: Go stops reading flags at the first
+        # other argument.
+        cmd = [str(DRONEID), "firmware", args[0], "-json", *args[1:]]
+        done = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return [{"event": "error", "msg": "droneid-go did not respond in time."}]
+    except OSError as exc:
+        return [{"event": "error", "msg": f"Could not run droneid-go: {exc}"}]
+    events = parse_events(done.stdout)
+    if done.returncode != 0 and not any(e.get("event") == "error" for e in events):
+        detail = (done.stderr or "").strip().splitlines()
+        events.append({"event": "error", "msg": detail[-1] if detail else f"droneid-go exited with status {done.returncode}."})
+    return events
+
+
+def parse_events(text: str) -> list[dict]:
+    events = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(ev, dict):
+            events.append(ev)
+    return events
+
+
+def first(events: list[dict], kind: str) -> dict | None:
+    return next((e for e in events if e.get("event") == kind), None)
+
+
+def logs(events: list[dict]) -> list[str]:
+    return [str(e.get("msg", "")) for e in events if e.get("event") == "log"]
+
+
+def cmd_detect() -> int:
+    why = require_droneid()
+    if why:
+        emit({"ok": False, "supported": False, "error": why})
+        return 0
+    events = droneid_events(["detect"], 30)
+    err = first(events, "error")
+    if err:
+        emit({"ok": False, "supported": True, "error": err.get("msg", "detect failed")})
+        return 0
+    devs = first(events, "devices") or {}
+    emit({"ok": True, "supported": True, "devices": devs.get("devices") or []})
+    return 0
+
+
+def valid_port(port: str) -> bool:
+    return bool(PORT_RE.match(port)) and ".." not in port
+
+
+def cmd_check(port: str | None) -> int:
+    if port is not None and not valid_port(port):
+        emit({"ok": False, "error": "Invalid port."})
+        return 0
+    why = require_droneid()
+    if why:
+        emit({"ok": False, "error": why})
+        return 0
+    if unit_active(UNIT):
+        emit({"ok": False, "error": "A firmware installation is in progress. Wait for it to complete."})
+        return 0
+    data = sys.stdin.buffer.read(MAX_PACKAGE_BYTES + 1)
+    if len(data) > MAX_PACKAGE_BYTES:
+        emit({"ok": False, "error": "The file is too large to be a firmware package."})
+        return 0
+    if not data.startswith(b"PK\x03\x04"):
+        emit({"ok": False, "error": "The file is not a WarDragon package (.wdpkg)."})
+        return 0
+    STATE_DIR.mkdir(mode=0o755, parents=True, exist_ok=True)
+    staged_info().unlink(missing_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=STATE_DIR, prefix=".upload.")
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(data)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, staged())
+
+    args = ["check"]
+    if port:
+        args += ["-port", port]
+    events = droneid_events([*args, str(staged())], CHECK_TIMEOUT)
+    err = first(events, "error")
+    check = first(events, "check")
+    if err or not check:
+        staged().unlink(missing_ok=True)
+        emit({"ok": False, "error": (err or {}).get("msg", "The package could not be verified."), "log": logs(events)})
+        return 0
+    device = check.get("device") or {}
+    info = {
+        "package": check.get("bundle") or {},
+        "platform": check.get("platform") or {},
+        "device": device,
+        "port": device.get("port") or port,
+        "image_sha256": check.get("image_sha256"),
+        "checked_at": time.time(),
+    }
+    write_json(staged_info(), info)
+    emit({"ok": True, **info, "log": logs(events)})
+    return 0
+
+
+def cmd_start(port: str) -> int:
+    if not valid_port(port):
+        print("Invalid port.", file=sys.stderr)
+        return 2
+    try:
+        info = json.loads(staged_info().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        print("No verified firmware package. Upload a package first.", file=sys.stderr)
+        return 5
+    if info.get("port") != port or not staged().is_file():
+        print("The package was verified for a different dongle. Upload it again.", file=sys.stderr)
+        return 5
+    if unit_active(UNIT):
+        print("A firmware installation is already in progress.", file=sys.stderr)
+        return 3
+    if unit_active(UPGRADE_UNIT):
+        print("A software upgrade is in progress. Install the firmware after it completes.", file=sys.stderr)
+        return 3
+    why = require_droneid()
+    if why:
+        print(why, file=sys.stderr)
+        return 5
+    started = subprocess.run([
+        "systemd-run", f"--unit={UNIT}", "--collect", "--quiet",
+        "--description=WarDragon BLE dongle firmware install",
+        f"--property=RuntimeMaxSec={FLASH_TIMEOUT + 60}",
+        SELF, "run", port,
+    ])
+    if started.returncode != 0:
+        print("Could not start the installation.", file=sys.stderr)
+        return 4
+    print("started")
+    return 0
+
+
+class Job:
+    """The background install: runs droneid, keeps status.json and the log."""
+
+    def __init__(self, port: str, info: dict):
+        pkg = info.get("package") or {}
+        dev = info.get("device") or {}
+        self.status = {
+            "state": "running",
+            "step": "starting",
+            "message": "",
+            "progress": None,
+            "port": port,
+            "device": dev.get("name"),
+            "package": {"name": pkg.get("name"), "version": pkg.get("version")},
+            "build": (info.get("platform") or {}).get("name"),
+            "started_at": time.time(),
+            "finished_at": None,
+            "warnings": [],
+            "result": None,
+        }
+        self.last_write = 0.0
+        self.log = log_path().open("w", encoding="utf-8")
+        os.chmod(log_path(), 0o644)
+
+    def line(self, text: str) -> None:
+        self.log.write(f"[{time.strftime('%H:%M:%S')}] {text}\n")
+        self.log.flush()
+
+    def save(self, force: bool = False) -> None:
+        now = time.monotonic()
+        if force or now - self.last_write >= 0.5:
+            write_json(status_path(), self.status)
+            self.last_write = now
+
+    def event(self, ev: dict) -> None:
+        kind = ev.get("event")
+        if kind == "log":
+            msg = str(ev.get("msg", ""))
+            self.line(msg)
+            if msg.startswith("WARNING"):
+                self.status["warnings"].append(msg.removeprefix("WARNING:").strip())
+            self.status["message"] = msg
+            self.save()
+        elif kind == "progress":
+            stage = str(ev.get("stage", ""))
+            if stage != self.status["step"]:
+                self.line(stage.capitalize())
+            self.status["step"] = stage
+            self.status["progress"] = {"stage": stage, "done": ev.get("done", 0), "total": ev.get("total", 0)}
+            self.save()
+        elif kind == "done":
+            self.status["result"] = ev.get("result")
+            self.finish("completed_with_warnings" if self.status["warnings"] else "completed", "Firmware installed and verified.")
+        elif kind == "error":
+            self.finish("failed", str(ev.get("msg", "The installation failed.")))
+
+    def finish(self, state: str, message: str) -> None:
+        if self.status["finished_at"] is not None:
+            return
+        self.status.update(state=state, step="done", message=message, finished_at=time.time())
+        self.line(f"{state}: {message}")
+        self.save(force=True)
+
+
+def cmd_run(port: str) -> int:
+    if os.geteuid() != 0 or not valid_port(port):
+        return 1
+    STATE_DIR.mkdir(mode=0o755, parents=True, exist_ok=True)
+    try:
+        info = json.loads(staged_info().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        info = {}
+    job = Job(port, info)
+    job.save(force=True)
+    pkg = job.status["package"]
+    job.line(f"Installing {pkg.get('name')} {pkg.get('version')} on the {job.status['device']} at {port}")
+    cmd = [str(DRONEID), "firmware", "flash", "-json", "-yes", "-stop-service", "-port", port, str(staged())]
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    except OSError as exc:
+        job.finish("failed", f"Could not run droneid-go: {exc}")
+        return 1
+    deadline = time.monotonic() + FLASH_TIMEOUT
+    assert proc.stdout is not None
+    for raw in proc.stdout:
+        line = raw.strip()
+        evs = parse_events(line)
+        if evs:
+            job.event(evs[0])
+        elif line:
+            job.line(line)
+        if time.monotonic() > deadline:
+            proc.kill()
+            job.finish("failed", "The installation exceeded its time limit and was stopped. Run it again.")
+            break
+    code = proc.wait()
+    if code != 0:
+        job.finish("failed", f"droneid-go exited with status {code}. Review the log.")
+    else:
+        # Success is only what droneid-go reports in its result; a clean exit
+        # without one is not proof the firmware was written and verified.
+        job.finish("failed", "droneid-go ended without reporting a result. Review the log.")
+    proc.stdout.close()
+    job.log.close()
+    staged().unlink(missing_ok=True)
+    staged_info().unlink(missing_ok=True)
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    usage = "usage: wardragon-firmware detect | check [PORT] | start PORT"
+    if not argv:
+        print(usage, file=sys.stderr)
+        return 2
+    cmd, args = argv[0], argv[1:]
+    if cmd == "detect" and not args:
+        return cmd_detect()
+    if cmd == "check" and len(args) <= 1:
+        return cmd_check(args[0] if args else None)
+    if cmd == "start" and len(args) == 1:
+        return cmd_start(args[0])
+    if cmd == "run" and len(args) == 1:
+        return cmd_run(args[0])
+    print(usage, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

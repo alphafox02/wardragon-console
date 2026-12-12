@@ -66,6 +66,7 @@ document.querySelectorAll(".tab").forEach((button) => {
     else window.WardragonMap?.close();
     if (button.dataset.tab === "config") loadConfig();
     if (button.dataset.tab === "dragonscope") loadDragonscope();
+    if (button.dataset.tab === "about") loadFirmware();
   });
 });
 
@@ -439,7 +440,7 @@ function renderUpdates(updates) {
     return;
   }
   const access = state.snapshot?.access || {};
-  const busy = Boolean(state.upgrade && !state.upgrade.done);
+  const busy = Boolean(state.upgrade && !state.upgrade.done) || firmwareBusy();
   let offeredUpgrade = false;
   let needsHelper = false;
   const sections = UPDATE_REPOS.map(([key, repoLabel]) => {
@@ -494,6 +495,10 @@ document.getElementById("update-info").addEventListener("click", (event) => {
 
 async function startUpgrade(target) {
   if (state.upgrade && !state.upgrade.done) return;
+  if (firmwareBusy()) {
+    window.alert("A firmware installation is in progress. Start the upgrade after it completes.");
+    return;
+  }
   const moving = target === "dragonsdr" && state.snapshot?.updates?.dragonsdr?.replaces;
   const question = moving ? MOVE_DRAGONSDR_CONFIRM : UPGRADE_CONFIRM[target];
   if (!question || !window.confirm(question)) return;
@@ -1067,3 +1072,294 @@ function escapeAttr(value) {
 
 loadSnapshot();
 setInterval(loadSnapshot, 2000);
+
+// ---------------------------------------------------------------------------
+// Firmware Upgrades: BLE dongle firmware from a WarDragon package (.wdpkg).
+// droneid-go (through the root wardragon-firmware helper) does every check
+// that keeps a dongle safe; this card uploads, shows the check, and follows
+// the install.
+
+const FIRMWARE_TERMINAL = new Set(["completed", "completed_with_warnings", "failed", "interrupted"]);
+const FIRMWARE_STEPS = { erase: "Erasing", write: "Writing", verify: "Verifying" };
+
+state.firmware = { devices: null, loading: false, port: null, check: null, job: null, error: null };
+
+function firmwareBusy() {
+  return Boolean(state.firmware.job && !state.firmware.job.done);
+}
+
+function firmwareAccess() {
+  const access = state.snapshot?.access || {};
+  if (!access.upgrade_allowed) return "Firmware installation is disabled for this connection.";
+  if (!access.firmware_helper_installed) return "To install firmware from this page, run <code>sudo packaging/install.sh</code> once from the wardragon-console folder.";
+  return "";
+}
+
+async function loadFirmware() {
+  const fw = state.firmware;
+  if (!state.snapshot) {
+    // Permissions arrive with the first snapshot.
+    setTimeout(loadFirmware, 500);
+    return;
+  }
+  const blocked = firmwareAccess();
+  if (blocked) {
+    fw.devices = null;
+    fw.error = blocked;
+    renderFirmware();
+    return;
+  }
+  if (fw.loading) return;
+  fw.loading = true;
+  fw.error = null;
+  renderFirmware();
+  try {
+    const response = await fetch("/api/firmware/devices", { method: "POST" });
+    const payload = await response.json();
+    if (!payload.ok) throw new Error(payload.error || response.statusText);
+    fw.devices = payload.devices || [];
+    const updatable = fw.devices.filter((d) => d.can_flash);
+    if (!updatable.some((d) => d.port === fw.port)) fw.port = updatable.length ? updatable[0].port : null;
+  } catch (error) {
+    fw.devices = null;
+    fw.error = escapeHtml(error.message || String(error));
+  } finally {
+    fw.loading = false;
+  }
+  renderFirmware();
+  if (!fw.job) resumeFirmwareStatus();
+}
+
+function firmwareLabel(d) {
+  if (d.firmware) return `Sniffle ${d.firmware}${d.firmware_plus ? "+" : ""}`;
+  return "";
+}
+
+function renderFirmware() {
+  const fw = state.firmware;
+  const list = document.getElementById("firmware-devices");
+  const pick = document.getElementById("firmware-pick");
+  const updatable = (fw.devices || []).filter((d) => d.can_flash);
+  pick.hidden = !fw.devices || !updatable.length;
+  pick.disabled = firmwareBusy() || fw.checking || Boolean(state.upgrade && !state.upgrade.done);
+  if (fw.loading && !fw.devices) {
+    list.innerHTML = `<div class="subtle">Detecting BLE dongles…</div>`;
+    return;
+  }
+  if (fw.error) {
+    list.innerHTML = `<div class="notice">${fw.error}</div>`;
+    return;
+  }
+  if (!fw.devices) {
+    list.innerHTML = "";
+    return;
+  }
+  if (!fw.devices.length) {
+    list.innerHTML = `<div class="subtle">No supported BLE dongle detected.</div>`;
+    return;
+  }
+  const choose = updatable.length > 1 && !fw.check && !firmwareBusy();
+  list.innerHTML = fw.devices.map((d) => {
+    const chip = d.expected_chip ? ` · ${escapeHtml(d.expected_chip)} chip` : "";
+    const users = (d.in_use_by || []).map((u) => u.unit || u.name);
+    const detail = d.can_flash
+      ? `BLE receiver · ${escapeHtml(d.port)}${chip}${users.length ? ` · in use by ${escapeHtml(users.join(", "))}` : ""}`
+      : `${escapeHtml(d.port)} · firmware installation is not supported for this dongle`;
+    const busyHere = firmwareBusy() && fw.job.port === d.port;
+    const label = busyHere ? "Installing…" : firmwareLabel(d);
+    const pill = label ? `<span class="pill ok">${escapeHtml(label)}</span>` : "";
+    const radio = choose && d.can_flash
+      ? `<input type="radio" name="firmware-port" value="${escapeAttr(d.port)}"${d.port === fw.port ? " checked" : ""}>`
+      : "";
+    return `<div class="fw-device"><label>${radio}<span><strong>${escapeHtml(d.name)}</strong><div class="subtle">${detail}</div></span></label>${pill}</div>`;
+  }).join("");
+}
+
+document.getElementById("firmware-devices").addEventListener("change", (event) => {
+  if (event.target.name === "firmware-port") state.firmware.port = event.target.value;
+});
+
+document.getElementById("firmware-pick").addEventListener("click", () => {
+  if (firmwareBusy()) return;
+  document.getElementById("firmware-file").click();
+});
+
+document.getElementById("firmware-file").addEventListener("change", async (event) => {
+  const input = event.target;
+  const file = input.files && input.files[0];
+  input.value = "";
+  if (!file) return;
+  const fw = state.firmware;
+  const port = fw.port;
+  if (!port) return;
+  fw.check = null;
+  fw.checking = true;
+  renderFirmware();
+  const panel = document.getElementById("firmware-panel");
+  panel.innerHTML = `<div class="fw-box"><div class="subtle">Verifying ${escapeHtml(file.name)} for this dongle…</div></div>`;
+  try {
+    const response = await fetch("/api/firmware/check", {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream", "X-Port": port },
+      body: file,
+    });
+    const payload = await response.json();
+    if (!payload.ok) throw new Error(payload.error || response.statusText);
+    fw.check = { ...payload, fileName: file.name };
+    renderFirmwareCheck();
+  } catch (error) {
+    panel.innerHTML = `<div class="fw-box"><h3>${escapeHtml(file.name)}</h3><div class="notice error">This package cannot be installed: ${escapeHtml(error.message || String(error))}</div></div>`;
+  } finally {
+    fw.checking = false;
+    renderFirmware();
+  }
+});
+
+function renderFirmwareCheck() {
+  const c = state.firmware.check;
+  const panel = document.getElementById("firmware-panel");
+  if (!c) {
+    panel.innerHTML = "";
+    return;
+  }
+  const pkg = c.package || {};
+  const dev = c.device || {};
+  const plat = c.platform || {};
+  const rows = {
+    Package: `${escapeHtml(c.fileName)} · version ${escapeHtml(pkg.version || "?")}`,
+    "For this dongle": `${escapeHtml(plat.name || "?")} <span class="pill ok">Verified for this board and chip</span>`,
+  };
+  if (pkg.notes) rows.Notes = escapeHtml(pkg.notes);
+  const items = Object.entries(rows).map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${v}</dd>`).join("");
+  const upgrading = Boolean(state.upgrade && !state.upgrade.done);
+  panel.innerHTML = `
+    <div class="fw-box">
+      <h3>${escapeHtml(pkg.name || "Firmware package")}</h3>
+      <dl>${items}</dl>
+      <div class="fw-actions">
+        <button class="fw-install" type="button" id="firmware-install"${upgrading ? " disabled" : ""}>Install on the ${escapeHtml(dev.name || "dongle")}</button>
+        <button type="button" id="firmware-cancel">Cancel</button>
+      </div>
+      <div class="subtle" style="margin-top:6px">${upgrading ? "A software upgrade is in progress. Install the firmware after it completes." : "Installation takes about 30 seconds. BLE detection is paused during installation; WiFi and DJI detection continue."}</div>
+    </div>`;
+  document.getElementById("firmware-cancel").addEventListener("click", () => {
+    state.firmware.check = null;
+    renderFirmwareCheck();
+    renderFirmware();
+  });
+  document.getElementById("firmware-install").addEventListener("click", startFirmwareInstall);
+}
+
+async function startFirmwareInstall() {
+  const fw = state.firmware;
+  const c = fw.check;
+  if (!c || firmwareBusy()) return;
+  const dev = c.device || {};
+  const question = `Install ${c.package?.name || "this firmware"} (${c.platform?.name || ""}) on the ${dev.name || "dongle"} at ${c.port}?\n\nBLE detection will be paused for about 30 seconds. Do not disconnect the dongle during installation.`;
+  if (!window.confirm(question)) return;
+  fw.job = { port: c.port, requestedAt: null, done: false };
+  fw.check = null;
+  renderFirmware();
+  renderFirmwareJob({ state: "running", message: "Starting installation…", package: c.package, build: c.platform?.name }, "");
+  try {
+    const response = await fetch("/api/firmware/install", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ port: c.port }),
+    });
+    const payload = await response.json();
+    if (!response.ok || !payload.ok) throw new Error(payload.error || response.statusText);
+    fw.job.requestedAt = payload.requested_at;
+  } catch (error) {
+    fw.job.done = true;
+    renderFirmwareJob({ state: "failed", message: error.message || String(error) }, "");
+    renderFirmware();
+    return;
+  }
+  pollFirmware();
+}
+
+async function pollFirmware() {
+  const job = state.firmware.job;
+  if (!job || job.done) return;
+  try {
+    const response = await fetch("/api/firmware/status", { cache: "no-store" });
+    const payload = await response.json();
+    const status = payload.status;
+    const current = status && (!job.requestedAt || (status.started_at || 0) >= job.requestedAt - 5);
+    if (current) {
+      renderFirmwareJob(status, payload.log || "");
+      if (FIRMWARE_TERMINAL.has(status.state)) {
+        job.done = true;
+        renderFirmware();
+        setTimeout(loadFirmware, 1500);
+        return;
+      }
+    }
+  } catch (error) {
+    // keep polling; the console may be busy
+  }
+  setTimeout(pollFirmware, 1000);
+}
+
+function renderFirmwareJob(status, log) {
+  const panel = document.getElementById("firmware-panel");
+  const pkg = status.package || {};
+  const title = pkg.name ? `${pkg.name}${pkg.version ? ` ${pkg.version}` : ""}` : "Firmware install";
+  const tone = { completed: "ok", completed_with_warnings: "warn", failed: "error", interrupted: "error" }[status.state] || "";
+  const running = status.state === "running";
+  let bar = "";
+  const p = status.progress;
+  if (running && p && p.total > 0) {
+    const pct = p.stage === "write" ? Math.round((p.done / p.total) * 100) : p.stage === "verify" ? 100 : 0;
+    bar = `<div class="subtle">${escapeHtml(FIRMWARE_STEPS[p.stage] || p.stage)}${p.stage === "write" ? ` ${pct}%` : "…"}</div><div class="fw-bar"><div style="width:${pct}%"></div></div>`;
+  }
+  const result = status.result || {};
+  const rows = {};
+  if (!running && status.state.startsWith("completed")) {
+    rows.Written = `${escapeHtml(status.build || result.platform || "")}${result.chip?.part ? ` to a ${escapeHtml(result.chip.part)}` : ""}`;
+    rows.Verified = "Full flash checksum matches";
+    rows["Radio check"] = `${escapeHtml(result.heard_packets ?? 0)} Bluetooth packets received in 3 seconds`;
+    if (result.backup) rows["Previous firmware"] = `Saved to ${escapeHtml(result.backup)}`;
+  }
+  const items = Object.keys(rows).length
+    ? `<dl>${Object.entries(rows).map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${v}</dd>`).join("")}</dl>`
+    : "";
+  const warnings = (status.warnings || []).length
+    ? `<ul class="upgrade-list warn">${status.warnings.map((w) => `<li>${escapeHtml(w)}</li>`).join("")}</ul>`
+    : "";
+  const message = running
+    ? escapeHtml(status.message || "Installing…")
+    : escapeHtml(status.state === "completed" || status.state === "completed_with_warnings" ? "Firmware installed and verified." : status.message || status.state);
+  const wasOpen = panel.querySelector("details")?.open;
+  panel.innerHTML = `
+    <div class="fw-box">
+      <h3>${running ? "Installing " : ""}${escapeHtml(title)}</h3>
+      ${bar}
+      <div class="notice ${tone}">${message}</div>
+      ${running ? `<div class="subtle">Do not disconnect the dongle during installation. If the installation fails, it can be safely repeated.</div>` : ""}
+      ${warnings}
+      ${items}
+      ${log ? `<details${wasOpen ? " open" : ""}><summary>Log</summary><pre class="upgrade-log">${escapeHtml(log)}</pre></details>` : ""}
+    </div>`;
+  const pre = panel.querySelector(".upgrade-log");
+  if (pre) pre.scrollTop = pre.scrollHeight;
+}
+
+async function resumeFirmwareStatus() {
+  try {
+    const response = await fetch("/api/firmware/status", { cache: "no-store" });
+    const payload = await response.json();
+    const status = payload.status;
+    if (!status || state.firmware.job) return;
+    const recent = status.finished_at && Date.now() / 1000 - status.finished_at < 600;
+    if (status.state === "running" || recent) {
+      state.firmware.job = { port: status.port, requestedAt: null, done: status.state !== "running" };
+      renderFirmwareJob(status, payload.log || "");
+      renderFirmware();
+      if (status.state === "running") pollFirmware();
+    }
+  } catch (error) {
+    // nothing to resume
+  }
+}

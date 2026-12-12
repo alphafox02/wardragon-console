@@ -431,6 +431,96 @@ select:disabled {
   margin-bottom: 0;
 }
 
+.version-grid {
+  align-items: start;
+}
+
+.card-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.fw-device {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.fw-device:last-child {
+  border-bottom: 0;
+}
+
+.fw-device label {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  min-width: 0;
+}
+
+.fw-device input[type="radio"] {
+  flex: 0 0 auto;
+  width: auto;
+  min-height: 0;
+  margin: 0;
+}
+
+.fw-device strong {
+  font-size: 0.95rem;
+}
+
+.fw-device .subtle {
+  font-size: 0.85rem;
+}
+
+.fw-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fafbf8;
+}
+
+.fw-box h3 {
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.fw-box dl {
+  margin: 8px 0;
+}
+
+.fw-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.fw-install {
+  background: var(--green);
+  border-color: var(--green);
+  color: white;
+  font-weight: 700;
+}
+
+.fw-bar {
+  height: 8px;
+  margin: 8px 0;
+  border-radius: 4px;
+  background: #e5e7e1;
+  overflow: hidden;
+}
+
+.fw-bar > div {
+  height: 100%;
+  background: var(--green);
+  transition: width 0.4s;
+}
+
 .upgrade-panel {
   margin-top: 12px;
   padding-top: 12px;

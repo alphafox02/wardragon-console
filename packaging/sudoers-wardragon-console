@@ -4,3 +4,7 @@ dragon ALL=(root) NOPASSWD: /usr/local/bin/wardragon-upgrade start console
 dragon ALL=(root) NOPASSWD: /usr/local/bin/wardragon-upgrade start droneid
 dragon ALL=(root) NOPASSWD: /usr/local/bin/wardragon-upgrade start dragonsync
 dragon ALL=(root) NOPASSWD: /usr/local/bin/wardragon-upgrade start dragonsdr
+dragon ALL=(root) NOPASSWD: /usr/local/bin/wardragon-firmware detect
+dragon ALL=(root) NOPASSWD: /usr/local/bin/wardragon-firmware check
+dragon ALL=(root) NOPASSWD: /usr/local/bin/wardragon-firmware check /dev/*
+dragon ALL=(root) NOPASSWD: /usr/local/bin/wardragon-firmware start /dev/*

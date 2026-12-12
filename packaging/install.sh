@@ -7,6 +7,7 @@ BIN_PATH="/usr/local/bin/wardragon-console"
 ALIAS_BIN_PATH="/usr/local/bin/wardragon-avahi-alias"
 TETHER_ALIAS_PATH="/usr/local/bin/wardragon-tether-alias"
 UPGRADE_HELPER_PATH="/usr/local/bin/wardragon-upgrade"
+FIRMWARE_HELPER_PATH="/usr/local/bin/wardragon-firmware"
 SERVICE_PATH="/etc/systemd/system/wardragon-console.service"
 ALIAS_SERVICE_PATH="/etc/systemd/system/wardragon-avahi-alias.service"
 SUDOERS_PATH="/etc/sudoers.d/wardragon-console"
@@ -154,6 +155,7 @@ install -o root -g root -m 0755 "${ROOT_DIR}/packaging/wardragon-avahi-alias" "$
 install -o root -g root -m 0644 "${ROOT_DIR}/packaging/wardragon-avahi-alias.service" "${ALIAS_SERVICE_PATH}"
 install -o root -g root -m 0755 "${ROOT_DIR}/packaging/wardragon-tether-alias" "${TETHER_ALIAS_PATH}"
 install -o root -g root -m 0755 "${ROOT_DIR}/packaging/wardragon-upgrade" "${UPGRADE_HELPER_PATH}"
+install -o root -g root -m 0755 "${ROOT_DIR}/packaging/wardragon-firmware" "${FIRMWARE_HELPER_PATH}"
 
 sudoers_tmp=$(mktemp)
 sed "s|^dragon |${TARGET_USER} |" "${ROOT_DIR}/packaging/sudoers-wardragon-console" > "${sudoers_tmp}"

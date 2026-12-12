@@ -19,6 +19,7 @@ from .kit_id import read_override as read_kit_id_override
 from .settings import Settings
 from .state import SnapshotStore, SourceTiming
 from .export import to_csv, to_kml
+from . import firmware
 from .history import HistoryStore
 from .offline_maps import OfflineMaps
 from .tracks import TrackBuffer
@@ -137,6 +138,9 @@ class ConsoleRequestHandler(BaseHTTPRequestHandler):
                 return
             self._write_json(upgrade_status(target))
             return
+        if path == "/api/firmware/status":
+            self._write_json(firmware.install_status())
+            return
         if path == "/api/map":
             if not self.server.settings.map_enabled or self.server.tracks is None:
                 self.send_error(HTTPStatus.NOT_FOUND)
@@ -243,6 +247,9 @@ class ConsoleRequestHandler(BaseHTTPRequestHandler):
             "/api/map/history/clear",
             "/api/map/offline/upload",
             "/api/map/offline/delete",
+            "/api/firmware/devices",
+            "/api/firmware/check",
+            "/api/firmware/install",
         } | {f"/api/upgrade/{t}" for t in UPGRADE_TARGETS} and not self._check_origin():
             self.send_error(HTTPStatus.FORBIDDEN, "cross-origin request rejected")
             return
@@ -304,6 +311,10 @@ class ConsoleRequestHandler(BaseHTTPRequestHandler):
             self._write_json({"ok": True, **history.clear()})
             return
 
+        if path.startswith("/api/firmware/"):
+            self._handle_firmware_post(path)
+            return
+
         if path.startswith("/api/upgrade/"):
             target = path.removeprefix("/api/upgrade/")
             if target not in UPGRADE_TARGETS:
@@ -322,6 +333,46 @@ class ConsoleRequestHandler(BaseHTTPRequestHandler):
             return
 
         self.send_error(HTTPStatus.NOT_FOUND)
+
+    def _handle_firmware_post(self, path: str) -> None:
+        settings = self.server.settings
+        try:
+            if path == "/api/firmware/devices":
+                result = firmware.detect(settings)
+            elif path == "/api/firmware/check":
+                length = self._read_content_length(firmware.MAX_PACKAGE_BYTES)
+                if length is None:
+                    return
+                result = firmware.check_upload(settings, self.rfile, length, self.headers.get("X-Port", ""))
+            elif path == "/api/firmware/install":
+                length = self._read_content_length(1024)
+                if length is None:
+                    return
+                try:
+                    payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                except ValueError:
+                    raise ValueError("invalid request") from None
+                port = payload.get("port", "") if isinstance(payload, dict) else ""
+                result = firmware.start_install(settings, port)
+                self._write_json(result, status=200 if result.get("ok") else 409)
+                return
+            else:
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+        except PermissionError as exc:
+            self.close_connection = True
+            self._write_json({"ok": False, "error": str(exc)}, status=403)
+            return
+        except ValueError as exc:
+            # The body may be partly unread; do not reuse this connection.
+            self.close_connection = True
+            self._write_json({"ok": False, "error": str(exc)}, status=400)
+            return
+        except Exception as exc:
+            LOG.exception("firmware request failed")
+            self._write_json({"ok": False, "error": str(exc)}, status=500)
+            return
+        self._write_json(result)
 
     def _offline_or_404(self) -> OfflineMaps | None:
         if not self.server.settings.map_enabled or self.server.offline_maps is None:
@@ -511,6 +562,7 @@ class ConsoleRequestHandler(BaseHTTPRequestHandler):
             "restart_allowed": settings.can_restart_dragonsync(),
             "upgrade_allowed": settings.can_upgrade(),
             "upgrade_helper_installed": helper_installed(),
+            "firmware_helper_installed": firmware.helper_installed(),
             "map_enabled": settings.map_enabled and self.server.tracks is not None,
             "tether": tether_status,
         }

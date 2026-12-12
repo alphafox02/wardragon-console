@@ -229,14 +229,25 @@
     </section>
 
     <section class="panel" id="about">
-      <div class="grid two">
-        <article class="card">
-          <h2>Version</h2>
-          <dl id="version-info"></dl>
-        </article>
+      <div class="grid two version-grid">
+        <div class="card-stack">
+          <article class="card">
+            <h2>Version</h2>
+            <dl id="version-info"></dl>
+          </article>
+          <article class="card" id="card-firmware">
+            <div class="config-header">
+              <h2>Firmware Upgrades</h2>
+              <button id="firmware-pick" class="secondary" type="button" hidden>Install package…</button>
+              <input id="firmware-file" type="file" accept=".wdpkg" hidden>
+            </div>
+            <div id="firmware-devices"></div>
+            <div id="firmware-panel"></div>
+          </article>
+        </div>
         <article class="card">
           <div class="config-header">
-            <h2>Updates</h2>
+            <h2>Software Updates</h2>
             <button id="check-updates" class="secondary" type="button">Check for updates</button>
           </div>
           <div id="update-info"></div>
