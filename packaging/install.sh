@@ -157,6 +157,16 @@ install -o root -g root -m 0755 "${ROOT_DIR}/packaging/wardragon-tether-alias" "
 install -o root -g root -m 0755 "${ROOT_DIR}/packaging/wardragon-upgrade" "${UPGRADE_HELPER_PATH}"
 install -o root -g root -m 0755 "${ROOT_DIR}/packaging/wardragon-firmware" "${FIRMWARE_HELPER_PATH}"
 
+# Refresh login-screen status widgets on kits that have them installed.
+if [[ -f /usr/share/sddm/themes/lubuntu-wardragon/Main.qml ]]; then
+  install -o root -g root -m 0644 "${ROOT_DIR}/packaging/sddm-theme/Main.qml" /usr/share/sddm/themes/lubuntu-wardragon/Main.qml
+fi
+if [[ -f /usr/local/bin/wardragon-status-rotator && -d /etc/xdg/labwc-greeter/wardragon-waybar ]]; then
+  install -o root -g root -m 0755 "${ROOT_DIR}/packaging/pi-greeter-overlay/wardragon-status-rotator" /usr/local/bin/wardragon-status-rotator
+  install -o root -g root -m 0644 "${ROOT_DIR}/packaging/pi-greeter-overlay/config.json" /etc/xdg/labwc-greeter/wardragon-waybar/config.json
+  install -o root -g root -m 0644 "${ROOT_DIR}/packaging/pi-greeter-overlay/style.css" /etc/xdg/labwc-greeter/wardragon-waybar/style.css
+fi
+
 sudoers_tmp=$(mktemp)
 sed "s|^dragon |${TARGET_USER} |" "${ROOT_DIR}/packaging/sudoers-wardragon-console" > "${sudoers_tmp}"
 install -o root -g root -m 0440 "${sudoers_tmp}" "${SUDOERS_PATH}"
